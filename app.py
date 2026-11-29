@@ -1,5 +1,6 @@
 
 import matplotlib.pyplot as plt
+from report_generator import generate_incident_report
 from scipy.signal import welch
 import streamlit as st
 import numpy as np
@@ -9,7 +10,6 @@ import tempfile
 import os
 import csv
 import io
-from datetime import datetime
 
 from rf_analyzer.rf_detector import (
     generate_rf_signal,
@@ -20,6 +20,14 @@ from acoustic_analyzer.audio_detector import (
     extract_audio_features
 )
 
+from database import (
+    initialize_db,
+    save_detection,
+    get_history,
+    clear_history
+)
+
+
 # ---------------- PAGE SETTINGS ----------------
 
 st.set_page_config(
@@ -27,6 +35,53 @@ st.set_page_config(
     page_icon="🛡️",
     layout="wide"
 )
+
+
+# ---------------- DATABASE INITIALIZATION ----------------
+
+initialize_db()
+
+
+def load_detection_history():
+    """Convert SQLite records into dashboard dictionaries."""
+
+    records = get_history()
+
+    history = []
+
+    for record in records:
+        history.append({
+            "ID": record[0],
+            "Time": record[1],
+            "Source": record[2],
+            "Status": record[3],
+            "Anomaly Score": record[4],
+            "Main Feature": record[5]
+        })
+
+    return history
+
+
+def record_event(source, result, score, features):
+
+    if source == "RF":
+        main_feature = (
+            f"Peak frequency: "
+            f"{features['peak_frequency']:.2f} Hz"
+        )
+    else:
+        main_feature = (
+            f"Dominant frequency: "
+            f"{features['dominant_frequency']:.2f} Hz"
+        )
+
+    save_detection(
+        source,
+        result,
+        float(score),
+        main_feature
+    )
+
 
 # ---------------- LOAD MODELS ----------------
 
@@ -36,28 +91,8 @@ def load_models():
     audio_model = joblib.load("models/acoustic_model.pkl")
     return rf_model, audio_model
 
+
 rf_model, audio_model = load_models()
-
-# ---------------- SESSION HISTORY ----------------
-
-if "history" not in st.session_state:
-    st.session_state.history = []
-
-
-def record_event(source, result, score, features):
-    event = {
-        "Time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "Source": source,
-        "Status": result,
-        "Anomaly Score": round(float(score), 6),
-        "Main Feature": (
-            f"Peak frequency: {features['peak_frequency']:.2f} Hz"
-            if source == "RF"
-            else f"Dominant frequency: {features['dominant_frequency']:.2f} Hz"
-        )
-    }
-
-    st.session_state.history.insert(0, event)
 
 
 # ---------------- SIDEBAR ----------------
@@ -79,6 +114,8 @@ page = st.sidebar.radio(
 st.sidebar.divider()
 st.sidebar.success("RF Model: Loaded")
 st.sidebar.success("Acoustic Model: Loaded")
+st.sidebar.success("SQLite Database: Connected")
+
 
 # ---------------- THREAT MONITORING ----------------
 
@@ -90,13 +127,15 @@ if page == "Threat Monitoring":
         "RF and acoustic signal anomaly monitoring"
     )
 
-    history = st.session_state.history
+    history = load_detection_history()
 
     total = len(history)
+
     suspicious = sum(
         1 for item in history
         if item["Status"] == "SUSPICIOUS"
     )
+
     normal = total - suspicious
 
     col1, col2, col3 = st.columns(3)
@@ -104,6 +143,7 @@ if page == "Threat Monitoring":
     col1.metric("Total Signals Analyzed", total)
     col2.metric("Normal Signals", normal)
     col3.metric("Suspicious Signals", suspicious)
+
     st.divider()
 
     st.subheader("Signal Detection Statistics")
@@ -114,6 +154,7 @@ if page == "Threat Monitoring":
     }, x="Status", y="Count")
 
     st.write(f"Total signals analyzed: {total}")
+
     st.divider()
 
     st.subheader("Model Status")
@@ -135,12 +176,15 @@ if page == "Threat Monitoring":
         for event in history[:5]:
 
             if event["Status"] == "SUSPICIOUS":
+
                 st.warning(
                     f"⚠️ {event['Source']} - SUSPICIOUS | "
                     f"{event['Time']} | "
                     f"Score: {event['Anomaly Score']}"
                 )
+
             else:
+
                 st.success(
                     f"✓ {event['Source']} - NORMAL | "
                     f"{event['Time']} | "
@@ -148,6 +192,7 @@ if page == "Threat Monitoring":
                 )
 
     else:
+
         st.info(
             "No detection records yet. "
             "Run an RF or acoustic analysis to see results here."
@@ -166,7 +211,7 @@ if page == "Threat Monitoring":
     - RF signal analysis
     - Acoustic WAV file analysis
     - Isolation Forest anomaly detection
-    - Detection history
+    - SQLite-based detection history
     - Security monitoring dashboard
     """)
 
@@ -214,6 +259,7 @@ elif page == "RF Analysis":
 
         st.subheader("RF Signal Waveform")
         st.line_chart(np.abs(signal[:500]))
+
         st.subheader("RF Frequency Spectrum")
 
         frequencies, psd = welch(
@@ -240,8 +286,9 @@ elif page == "RF Analysis":
         st.pyplot(fig)
         plt.close(fig)
 
-
-        st.success("RF analysis completed and saved to detection history.")
+        st.success(
+            "RF analysis completed and saved to SQLite database."
+        )
 
 
 # ---------------- ACOUSTIC ANALYSIS ----------------
@@ -259,7 +306,10 @@ elif page == "Acoustic Analysis":
 
     if uploaded_file is not None:
 
-        st.audio(uploaded_file.getvalue(), format="audio/wav")
+        st.audio(
+            uploaded_file.getvalue(),
+            format="audio/wav"
+        )
 
         if st.button("Analyze Audio"):
 
@@ -308,6 +358,7 @@ elif page == "Acoustic Analysis":
 
                 st.subheader("Audio Waveform")
                 st.line_chart(audio_data)
+
                 st.subheader("Acoustic Frequency Spectrum")
 
                 frequencies, psd = welch(
@@ -332,13 +383,15 @@ elif page == "Acoustic Analysis":
                 plt.close(fig)
 
                 st.success(
-                    "Audio analysis completed and saved to detection history."
+                    "Audio analysis completed and saved to SQLite database."
                 )
 
             except Exception as error:
+
                 st.error(f"Audio analysis failed: {error}")
 
             finally:
+
                 if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
 
@@ -349,11 +402,35 @@ elif page == "Detection History":
 
     st.title("📋 Detection History")
 
-    history = st.session_state.history
+    history = load_detection_history()
+    st.divider()
 
+    st.subheader("Incident Report Generator")
+
+    if st.button("Generate PDF Incident Report"):
+
+        try:
+            report_path = generate_incident_report()
+
+            with open(report_path, "rb") as pdf_file:
+                pdf_data = pdf_file.read()
+
+            st.download_button(
+                label="Download PDF Incident Report",
+                data=pdf_data,
+                file_name="aetherhound_incident_report.pdf",
+                mime="application/pdf"
+            )
+
+            st.success("PDF incident report generated successfully.")
+
+        except Exception as error:
+            st.error(f"Report generation failed: {error}")
     if history:
 
-        st.write("Previous RF and acoustic analysis results.")
+        st.write(
+            "Detection records retrieved from the SQLite database."
+        )
 
         st.dataframe(
             history,
@@ -377,13 +454,19 @@ elif page == "Detection History":
             mime="text/csv"
         )
 
+        st.divider()
+
         if st.button("Clear Detection History"):
-            st.session_state.history = []
+
+            clear_history()
+
+            st.success("All detection records deleted from the database.")
+
             st.rerun()
 
     else:
+
         st.info(
             "No detection history available. "
             "Run an RF or acoustic test first."
         )
-
